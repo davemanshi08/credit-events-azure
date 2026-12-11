@@ -1,0 +1,7 @@
+{
+  "version": "2.0",
+  "logging": { "applicationInsights": { "samplingSettings": { "isEnabled": true, "excludedTypes": "Request" } } },
+  "extensions": {
+    "serviceBus": { "maxConcurrentSessions": 8, "autoCompleteMessages": false, "maxAutoLockRenewalDuration": "00:05:00" }
+  }
+}
