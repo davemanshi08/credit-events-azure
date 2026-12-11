@@ -1,0 +1,53 @@
+trigger: [main]
+pr: [main]
+
+variables:
+  buildConfiguration: Release
+
+stages:
+  - stage: Build
+    jobs:
+      - job: build
+        pool: { vmImage: ubuntu-latest }
+        steps:
+          - task: UseDotNet@2
+            inputs: { packageType: sdk, version: 8.0.x }
+          - script: dotnet test Disputes.sln -c $(buildConfiguration) --logger trx --collect "XPlat Code Coverage"
+            displayName: Build and test
+          - task: PublishTestResults@2
+            condition: always()
+            inputs: { testResultsFormat: VSTest, testResultsFiles: '**/*.trx' }
+          - script: |
+              dotnet publish src/Disputes.Api -c $(buildConfiguration) -o $(Build.ArtifactStagingDirectory)/api
+              dotnet publish src/Disputes.Functions -c $(buildConfiguration) -o $(Build.ArtifactStagingDirectory)/func
+            displayName: Publish
+          - script: az bicep build --file infra/main.bicep
+            displayName: Validate Bicep
+          - publish: $(Build.ArtifactStagingDirectory)
+            artifact: drop
+
+  - stage: DeployDev
+    dependsOn: Build
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: dev
+        environment: disputes-dev
+        pool: { vmImage: ubuntu-latest }
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: AzureCLI@2
+                  displayName: Deploy infrastructure (what-if, then apply)
+                  inputs:
+                    azureSubscription: disputes-dev-sc
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az deployment group what-if -g rg-disputes-dev -f infra/main.bicep -p env=dev sqlAdminGroupObjectId=$(SQL_ADMIN_GROUP_ID)
+                      az deployment group create -g rg-disputes-dev -f infra/main.bicep -p env=dev sqlAdminGroupObjectId=$(SQL_ADMIN_GROUP_ID)
+                - task: AzureWebApp@1
+                  inputs: { azureSubscription: disputes-dev-sc, appName: $(API_APP_NAME), package: $(Pipeline.Workspace)/drop/api }
+                - task: AzureFunctionApp@2
+                  inputs: { azureSubscription: disputes-dev-sc, appType: functionAppLinux, appName: $(FUNC_APP_NAME), package: $(Pipeline.Workspace)/drop/func }
